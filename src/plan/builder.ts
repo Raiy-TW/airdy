@@ -27,6 +27,7 @@ export interface BuildDeps {
 function targetPath(a: WriteAction): string {
   if ("path" in a) return a.path;
   if ("to" in a) return a.to;
+  if (a.type === "exec-install") return a.dest;
   return "";
 }
 
@@ -121,6 +122,8 @@ export function describePlan(actions: WriteAction[]): string {
           return `  remove   ${a.path} (dir)`;
         case "migrate-link":
           return `  migrate  ${a.path} (-> ${a.toMode})`;
+        case "exec-install":
+          return `  install  ${a.dest} (${a.sourceArg})`;
       }
     })
     .join("\n");

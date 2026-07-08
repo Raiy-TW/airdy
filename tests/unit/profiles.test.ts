@@ -16,15 +16,6 @@ describe("renderProfile", () => {
     expect(p.gitignore).toContain(".claude/settings.local.json");
   });
 
-  it("suggests packages per type and defaults minimal to none", () => {
-    expect(
-      renderProfile("mobile-app", { projectName: "m" }).suggestedPackages,
-    ).toContain("mobile");
-    expect(
-      renderProfile("minimal", { projectName: "m" }).suggestedPackages,
-    ).toEqual([]);
-  });
-
   it("labels the project type in the body", () => {
     expect(renderProfile("oss-fork", { projectName: "f" }).agentsMd).toMatch(
       /fork/i,

@@ -5,7 +5,7 @@ import { AGENTS_SKELETON, PROFILES } from "./templates.js";
 export function renderProfile(
   type: ProjectType,
   vars: { projectName: string },
-): { agentsMd: string; gitignore: string; suggestedPackages: string[] } {
+): { agentsMd: string; gitignore: string } {
   const def = PROFILES[type];
   const agentsMd = renderTemplate(AGENTS_SKELETON, {
     projectName: vars.projectName,
@@ -15,6 +15,5 @@ export function renderProfile(
   return {
     agentsMd,
     gitignore: def.gitignore,
-    suggestedPackages: def.suggestedPackages,
   };
 }

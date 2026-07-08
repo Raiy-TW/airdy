@@ -1,0 +1,19 @@
+{
+  "data": {
+    "skills": [
+      {
+        "id": "vercel-labs/web-design-guidelines",
+        "name": "web-design-guidelines",
+        "author": "vercel-labs",
+        "description": "Review UI code for Web Interface Guidelines compliance.",
+        "githubUrl": "https://github.com/vercel-labs/agent-skills",
+        "skillUrl": "https://skillsmp.com/vercel-labs/web-design-guidelines",
+        "stars": 1800
+      }
+    ],
+    "page": 1,
+    "limit": 20,
+    "total": 1,
+    "totalPages": 1
+  }
+}

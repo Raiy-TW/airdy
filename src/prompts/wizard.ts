@@ -12,13 +12,22 @@ import { basename } from "node:path";
 import { allAdapters } from "../adapters/index.js";
 import { mergePackages } from "../config/user.js";
 import type { UserConfig } from "../config/user.js";
-import { PROFILES } from "../profiles/templates.js";
+import {
+  buildSkillOptions,
+  partitionSkillSelection,
+  SEARCH_SENTINEL,
+  GIT_URL_SENTINEL,
+} from "./skills-step.js";
+import { resolveToRef, SkillsMpQuotaError } from "../marketplace/skillsmp.js";
+import { suggestFor } from "../marketplace/providers.js";
 import type {
   AgentId,
   Answers,
+  CuratedEntry,
   GitAction,
   ProjectContext,
   ProjectType,
+  SearchResult,
   SkillRef,
   SkillsPackage,
   WorkflowId,
@@ -44,17 +53,13 @@ export const WORKFLOWS: { value: WorkflowId; label: string; hint?: string }[] = 
   { value: "none", label: "none" },
 ];
 
-// Initial skill-package selection: a re-run restores the prior choice; a fresh
-// run pre-selects the project type's suggested packages, filtered to the ones
-// actually offered (per spec: project type pre-selects packages).
+// A re-run restores the prior skill-package choice; a fresh run selects none
+// (curated suggestions drive the pre-selection now, see the skills step).
 export function initialSkillPackages(
   prefill: Partial<Answers>,
-  projectType: ProjectType,
   offered: Record<string, SkillsPackage>,
 ): string[] {
-  if (prefill.skillPackages) return prefill.skillPackages;
-  const suggested = PROFILES[projectType]?.suggestedPackages ?? [];
-  return suggested.filter((name) => name in offered);
+  return (prefill.skillPackages ?? []).filter((name) => name in offered);
 }
 
 export function parseExtraSkillUrls(input: string): SkillRef[] {
@@ -163,10 +168,61 @@ export async function promptLaunch(
   return { launchAgent, autoLaunch };
 }
 
+export interface WizardDeps {
+  suggestions: CuratedEntry[];
+  search: (query: string) => Promise<SearchResult[]>;
+}
+
+// Repeatable marketplace search: keep prompting for a query until the user
+// submits an empty one; each round adds the picked results. Errors (quota /
+// network) print a hint and end the loop — the wizard never aborts.
+export async function runSearchLoop(
+  search: (q: string) => Promise<SearchResult[]>,
+): Promise<SkillRef[]> {
+  const picked: SkillRef[] = [];
+  for (;;) {
+    const q = await text({
+      message: "Search marketplace (empty to finish):",
+      defaultValue: "",
+    });
+    if (isCancel(q)) return picked;
+    const query = (q as string).trim();
+    if (!query) return picked;
+    let results: SearchResult[];
+    try {
+      results = await search(query);
+    } catch (err) {
+      const msg = err instanceof SkillsMpQuotaError ? err.message : `search failed: ${(err as Error).message}`;
+      console.warn(`! ${msg}`);
+      return picked;
+    }
+    if (results.length === 0) {
+      console.log("No matches.");
+      continue;
+    }
+    const chosen = await multiselect({
+      message: `Results for "${query}" (space to toggle):`,
+      options: results.map((r) => ({
+        value: r.id,
+        label: r.name,
+        hint: r.stars ? `${r.description} (★ ${r.stars})` : r.description,
+      })),
+      required: false,
+    });
+    if (isCancel(chosen)) return picked;
+    const byId = new Map(results.map((r) => [r.id, r]));
+    for (const id of chosen as string[]) {
+      const r = byId.get(id);
+      if (r) picked.push(resolveToRef(r));
+    }
+  }
+}
+
 export async function runWizard(
   ctx: ProjectContext,
   userConfig: UserConfig,
   prefill: Partial<Answers>,
+  deps: WizardDeps,
 ): Promise<Answers | null> {
   intro("airdy — project setup");
 
@@ -202,35 +258,48 @@ export async function runWizard(
     return null;
   }
 
-  const packages = mergePackages(userConfig);
-  const skillPackages = await multiselect({
-    message: "Skill packages? (space to toggle, enter to skip)",
-    options: Object.entries(packages).map(([name, p]) => ({
-      value: name,
-      label: name,
-      hint: p.description,
-    })),
-    initialValues: initialSkillPackages(
-      prefill,
-      projectType as ProjectType,
-      packages,
-    ),
+  // Curated suggestions are filtered to the just-chosen project type (spec §1:
+  // 建議項依 projectType 過濾). deps.suggestions is the full bundled snapshot;
+  // only entries tagged for this type are shown and pre-selected — so picking
+  // "backend" never pre-checks a web-only skill.
+  const suggestions = suggestFor(projectType as ProjectType, deps.suggestions);
+  const userPackages = mergePackages(userConfig);
+  const { options: skillOptions, initialValues: skillInitials } = buildSkillOptions(
+    suggestions,
+    userPackages,
+  );
+  const skillChoice = await multiselect({
+    message: "Skills (suggested for this project type are pre-selected):",
+    options: skillOptions,
+    initialValues: prefill.skillPackages
+      ? prefill.skillPackages.map((n) => `pkg:${n}`)
+      : skillInitials,
     required: false,
   });
-  if (isCancel(skillPackages)) {
+  if (isCancel(skillChoice)) {
     cancel("Cancelled");
     return null;
   }
-
-  const extraUrls = await text({
-    message:
-      "Extra skills by git URL (comma-separated, optional; git installs land post-MVP)",
-    placeholder: "github.com/owner/repo/skills/foo",
-    defaultValue: "",
-  });
-  if (isCancel(extraUrls)) {
-    cancel("Cancelled");
-    return null;
+  const partition = partitionSkillSelection(
+    skillChoice as string[],
+    suggestions,
+  );
+  const marketplaceRefs: SkillRef[] = [];
+  if (partition.wantSearch) {
+    marketplaceRefs.push(...(await runSearchLoop(deps.search)));
+  }
+  let gitUrlRefs: SkillRef[] = [];
+  if (partition.wantGitUrl) {
+    const extraUrls = await text({
+      message: "Add skills by git URL (comma-separated):",
+      placeholder: "github.com/owner/repo/skills/foo",
+      defaultValue: "",
+    });
+    if (isCancel(extraUrls)) {
+      cancel("Cancelled");
+      return null;
+    }
+    gitUrlRefs = parseExtraSkillUrls(extraUrls as string);
   }
 
   const git = await promptGit(ctx, prefill);
@@ -252,8 +321,8 @@ export async function runWizard(
     launchAgent: launch.launchAgent,
     projectType: projectType as ProjectType,
     workflows: workflows as WorkflowId[],
-    skillPackages: skillPackages as string[],
-    extraSkills: parseExtraSkillUrls(extraUrls as string),
+    skillPackages: partition.skillPackages,
+    extraSkills: [...partition.curatedRefs, ...marketplaceRefs, ...gitUrlRefs],
     git,
     linkMode: prefill.linkMode ?? userConfig.preferences.linkMode ?? "link",
     autoLaunch: launch.autoLaunch,

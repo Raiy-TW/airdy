@@ -8,9 +8,8 @@ import {
   parseExtraSkillUrls,
   initialSkillPackages,
 } from "../../src/prompts/wizard.js";
-import { BUILTIN_PACKAGES } from "../../src/config/user.js";
 import { getVersion } from "../../src/version.js";
-import type { ProjectContext } from "../../src/types.js";
+import type { ExecFn, ProjectContext } from "../../src/types.js";
 
 // Wrap writeFile in a vi.fn so a single test can fake a failure on a specific
 // call (see "warns but does not fail the run when persisting ownership state
@@ -61,33 +60,22 @@ describe("parseExtraSkillUrls", () => {
 });
 
 describe("initialSkillPackages", () => {
-  it("prefers a re-run's prior selection", () => {
+  const offered = { core: { description: "d", skills: [] } };
+
+  it("restores a prior selection filtered to what's offered", () => {
     expect(
-      initialSkillPackages(
-        { skillPackages: ["core"] },
-        "backend",
-        BUILTIN_PACKAGES,
-      ),
+      initialSkillPackages({ skillPackages: ["core"] }, offered),
     ).toEqual(["core"]);
   });
 
-  it("pre-selects the project type's suggested packages on a fresh run", () => {
-    expect(initialSkillPackages({}, "backend", BUILTIN_PACKAGES)).toEqual([
-      "backend",
-    ]);
+  it("selects none on a fresh run", () => {
+    expect(initialSkillPackages({}, offered)).toEqual([]);
   });
 
-  it("defaults minimal to no packages", () => {
-    expect(initialSkillPackages({}, "minimal", BUILTIN_PACKAGES)).toEqual([]);
-  });
-
-  it("drops suggested packages that are not in the offered set", () => {
-    // "web" is suggested for a web project but not offered here
-    expect(
-      initialSkillPackages({}, "web", {
-        core: { description: "d", skills: [] },
-      }),
-    ).toEqual([]);
+  it("drops a prior selection that is no longer offered", () => {
+    expect(initialSkillPackages({ skillPackages: ["web"] }, offered)).toEqual(
+      [],
+    );
   });
 });
 
@@ -132,6 +120,34 @@ describe("main flag paths", () => {
     expect(spawnCalls).toHaveLength(0); // never spawns under --dry-run
     expect(console.log).toHaveBeenCalledWith(
       expect.stringContaining("To start codex"),
+    );
+  });
+
+  it("fresh --yes path reports a failed exec-install and exits nonzero", async () => {
+    // A git skill on the PRIMARY (fresh/repair) path becomes an exec-install.
+    // exec-install is continue-on-failure, so a failed `npx skills add` lands in
+    // report.failures — which main() must report and exit nonzero on (mirroring
+    // executeAdjust), not silently print "Done" and return 0.
+    await writeFile(
+      join(root, "answers.json"),
+      JSON.stringify({
+        agents: ["codex"],
+        projectType: "minimal",
+        git: { kind: "skip" },
+        extraSkills: [{ source: "git", repo: "x/y", name: "boom" }],
+      }),
+    );
+    const exec: ExecFn = async (_cmd, args) =>
+      args.includes("add")
+        ? { code: 1, stdout: "", stderr: "network down" }
+        : { code: 0, stdout: "", stderr: "" };
+    const code = await main(["--yes", "--config", "answers.json"], root, {
+      home,
+      exec,
+    });
+    expect(code).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("boom"),
     );
   });
 

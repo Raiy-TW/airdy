@@ -2,6 +2,7 @@ import type {
   AgentId,
   AgentSetupState,
   Answers,
+  InstalledSkill,
   ProjectContext,
   SkillRef,
   SkillsPackage,
@@ -37,6 +38,7 @@ interface AdjustDiff {
   removedAgents: AgentId[];
   addedSkillRefs: SkillRef[];
   removedSkillRefs: SkillRef[];
+  removedInstalledSkills: InstalledSkill[];
   linkModeChanged: boolean;
 }
 
@@ -55,13 +57,23 @@ function diffAdjust(
   );
   const oldNames = new Set(oldRefs.map(skillName));
   const newNames = new Set(newRefs.map(skillName));
+  const oldInstalledNames = new Set(state.installedSkills.map((s) => s.name));
   return {
     addedWorkflows: [...newWf].filter((w) => !oldWf.has(w)),
     removedWorkflows: [...oldWf].filter((w) => !newWf.has(w)),
     addedAgents: answers.agents.filter((a) => !state.agents.includes(a)),
     removedAgents: state.agents.filter((a) => !answers.agents.includes(a)),
-    addedSkillRefs: newRefs.filter((r) => !oldNames.has(skillName(r))),
+    // guarded against installedSkills: a still-checked installed skill flows
+    // through extraSkills (git refs) too, but it is neither a package addition
+    // nor a fresh install — without the guard it would look "new" (it isn't in
+    // oldNames, which only reflects skillPackages) and get exec-installed again.
+    addedSkillRefs: newRefs.filter(
+      (r) => !oldNames.has(skillName(r)) && !oldInstalledNames.has(skillName(r)),
+    ),
     removedSkillRefs: oldRefs.filter((r) => !newNames.has(skillName(r))),
+    removedInstalledSkills: state.installedSkills.filter(
+      (s) => !newNames.has(s.name),
+    ),
     linkModeChanged: state.linkMode !== answers.linkMode,
   };
 }
@@ -168,6 +180,15 @@ export async function buildAdjustPlan(
   for (const ref of diff.removedSkillRefs) {
     // OLD linkMode decides whether derived .claude copies exist to clean up
     removals.push(...skillRemovalActions(ref, state.linkMode));
+  }
+
+  for (const s of diff.removedInstalledSkills) {
+    removals.push(
+      ...skillRemovalActions(
+        { source: "git", repo: s.source, name: s.name },
+        state.linkMode,
+      ),
+    );
   }
 
   for (const id of diff.removedAgents) {

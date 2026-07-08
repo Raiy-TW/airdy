@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Answers, AgentSetupState, WriteAction } from "../types.js";
+import type { Answers, AgentSetupState, InstalledSkill, WriteAction } from "../types.js";
 
 const STATE_VERSION = 1;
 
@@ -9,7 +9,11 @@ export async function readState(root: string): Promise<AgentSetupState | null> {
     const raw = await readFile(join(root, "agentsetup.json"), "utf8");
     const parsed = JSON.parse(raw) as AgentSetupState;
     // Old state files predate ownedPaths; default it so they still load.
-    return { ...parsed, ownedPaths: parsed.ownedPaths ?? [] };
+    return {
+      ...parsed,
+      ownedPaths: parsed.ownedPaths ?? [],
+      installedSkills: parsed.installedSkills ?? [],
+    };
   } catch {
     return null;
   }
@@ -18,6 +22,7 @@ export async function readState(root: string): Promise<AgentSetupState | null> {
 export function stateAction(
   answers: Answers,
   ownedPaths: string[],
+  installedSkills: InstalledSkill[] = [],
 ): WriteAction {
   const state: AgentSetupState = {
     version: STATE_VERSION,
@@ -28,6 +33,7 @@ export function stateAction(
     skillPackages: answers.skillPackages,
     linkMode: answers.linkMode,
     ownedPaths,
+    installedSkills,
   };
   return {
     type: "write-file",
@@ -49,9 +55,10 @@ export function answersFromState(state: AgentSetupState): Partial<Answers> {
 }
 
 // Full Answers for a --yes repair run: re-apply the recorded configuration
-// as-is. Git is a one-shot action that state never records; extra skills are
-// not persisted either. autoLaunch false — non-interactive runs only print
-// the launch command.
+// as-is. Git is a one-shot action that state never records. Extra skills are
+// rebuilt from installedSkills so the idempotent exec-install reinstalls any
+// missing skill dir. autoLaunch false — non-interactive runs only print the
+// launch command.
 export function repairAnswers(state: AgentSetupState): Answers {
   return {
     agents: state.agents,
@@ -59,7 +66,11 @@ export function repairAnswers(state: AgentSetupState): Answers {
     projectType: state.projectType,
     workflows: state.workflows,
     skillPackages: state.skillPackages,
-    extraSkills: [],
+    extraSkills: state.installedSkills.map((s) => ({
+      source: "git",
+      repo: s.source,
+      name: s.name,
+    })),
     git: { kind: "skip" },
     linkMode: state.linkMode,
     autoLaunch: false,

@@ -78,10 +78,55 @@ describe("answersFromState", () => {
       skillPackages: [],
       linkMode: "copy",
       ownedPaths: ["AGENTS.md"],
+      installedSkills: [],
     });
     expect(partial.projectType).toBe("web");
     expect(partial.linkMode).toBe("copy");
     expect("git" in partial).toBe(false);
     expect("ownedPaths" in partial).toBe(false);
+  });
+});
+
+describe("installedSkills state field", () => {
+  it("back-fills installedSkills to [] for an old state file without it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "airdy-state-"));
+    await writeFile(
+      join(dir, "agentsetup.json"),
+      JSON.stringify({
+        version: 1,
+        agents: ["claude-code"],
+        launchAgent: "claude-code",
+        projectType: "web",
+        workflows: ["none"],
+        skillPackages: [],
+        linkMode: "link",
+        ownedPaths: [],
+      }),
+    );
+    const state = await readState(dir);
+    expect(state?.installedSkills).toEqual([]);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("stateAction serializes installedSkills", () => {
+    const action = stateAction(
+      {
+        agents: ["claude-code"],
+        launchAgent: "claude-code",
+        projectType: "web",
+        workflows: ["none"],
+        skillPackages: [],
+        extraSkills: [],
+        git: { kind: "skip" },
+        linkMode: "link",
+      },
+      [],
+      [{ name: "frontend-design", source: "anthropics/skills" }],
+    );
+    expect(action.type).toBe("write-file");
+    const parsed = JSON.parse((action as { contents: string }).contents);
+    expect(parsed.installedSkills).toEqual([
+      { name: "frontend-design", source: "anthropics/skills" },
+    ]);
   });
 });

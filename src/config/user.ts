@@ -14,6 +14,9 @@ export interface Preferences {
   agent: AgentId;
   branch: string;
   linkMode: LinkMode;
+  // API key for authenticated SkillsMP marketplace search (raises the
+  // anonymous 50/day quota); optional, wired via the wizard's search dep.
+  skillsmpApiKey?: string;
 }
 
 export interface UserConfig {
@@ -21,14 +24,6 @@ export interface UserConfig {
   preferences: Partial<Preferences>;
   presetSources: string[];
 }
-
-export const BUILTIN_PACKAGES: Record<string, SkillsPackage> = {
-  core: { description: "Baseline skills", skills: [] },
-  web: { description: "Web development", skills: [] },
-  backend: { description: "Backend development", skills: [] },
-  mobile: { description: "Mobile development", skills: [] },
-  desktop: { description: "Desktop development", skills: [] },
-};
 
 export async function loadUserConfig(
   home: string = homedir(),
@@ -49,7 +44,7 @@ export async function loadUserConfig(
 export function mergePackages(
   config: UserConfig,
 ): Record<string, SkillsPackage> {
-  return { ...BUILTIN_PACKAGES, ...config.packages };
+  return { ...config.packages };
 }
 
 export async function loadAnswersFromConfig(

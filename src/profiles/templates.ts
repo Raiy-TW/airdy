@@ -35,7 +35,6 @@ build/
 interface ProfileDef {
   typeLabel: string;
   stackNotes: string;
-  suggestedPackages: string[];
   gitignore: string;
 }
 
@@ -44,41 +43,35 @@ export const PROFILES: Record<ProjectType, ProfileDef> = {
     typeLabel: "Web frontend / full-stack application.",
     stackNotes:
       "- Prefer the framework's official conventions.\n- Keep components small and typed.",
-    suggestedPackages: ["web"],
     gitignore: GITIGNORE_BASE + "\n.next/\n.vite/\ncoverage/\n",
   },
   "mobile-app": {
     typeLabel: "Mobile application.",
     stackNotes:
       "- Follow platform HIG / Material guidelines.\n- Keep view state explicit.",
-    suggestedPackages: ["mobile"],
     gitignore: GITIGNORE_BASE + "\nDerivedData/\n*.xcuserstate\n",
   },
   backend: {
     typeLabel: "Backend service / API.",
     stackNotes:
       "- Layer domain logic away from transport.\n- Validate all external input.",
-    suggestedPackages: ["backend"],
     gitignore: GITIGNORE_BASE + "\ncoverage/\n*.pid\n",
   },
   desktop: {
     typeLabel: "Desktop application.",
     stackNotes: "- Keep platform-specific code isolated.",
-    suggestedPackages: ["desktop"],
     gitignore: GITIGNORE_BASE + "\nout/\n",
   },
   "oss-fork": {
     typeLabel: "Fork of an upstream open-source project.",
     stackNotes:
       "- Preserve upstream conventions.\n- Keep local changes minimal and well-documented.",
-    suggestedPackages: [],
     gitignore: GITIGNORE_BASE,
   },
   minimal: {
     typeLabel: "Minimal / unspecified.",
     stackNotes:
       "- No assumptions; the launched agent will establish conventions.",
-    suggestedPackages: [],
     gitignore: GITIGNORE_BASE,
   },
 };

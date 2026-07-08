@@ -7,7 +7,39 @@ import { readState, repairAnswers } from "../../src/state/agentsetup.js";
 import { detectContext } from "../../src/context.js";
 import { loadModule } from "../../src/workflows/module.js";
 import { mergeMarkdown } from "../../src/merge/markdown.js";
-import type { AgentSetupState, Answers } from "../../src/types.js";
+import { confirm, select } from "@clack/prompts";
+import type { AgentSetupState, Answers, ExecFn } from "../../src/types.js";
+
+// Interactive-removal mock: only the end-to-end deselect test below drives
+// prompts; every other test here runs non-interactive (interactive:false) and
+// never touches these. Deliberately NOT the throw-on-any-prompt mock used by
+// marketplace.test.ts — a git-sourced skill removal has no local source to
+// diff against, so resolveRemoveDir returns needs-user and this path MUST
+// reach promptRemove and answer it (select -> "remove").
+vi.mock("@clack/prompts", () => ({
+  intro: vi.fn(),
+  outro: vi.fn(),
+  cancel: vi.fn(),
+  isCancel: () => false,
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  confirm: vi.fn(),
+  text: vi.fn(),
+}));
+
+// Fake `npx skills add`: materialize .agents/skills/<name> so the install
+// "lands" without the real network (CI never calls the real `npx skills`).
+const fakeExec: ExecFn = async (_cmd, args, opts) => {
+  if (args[0] === "skills" && args[1] === "add") {
+    const name = args[args.indexOf("--skill") + 1];
+    await mkdir(join(opts.cwd, ".agents", "skills", name), { recursive: true });
+    await writeFile(
+      join(opts.cwd, ".agents", "skills", name, "SKILL.md"),
+      `---\nname: ${name}\n---\nbody`,
+    );
+  }
+  return { code: 0, stdout: "", stderr: "" };
+};
 
 let root: string;
 let home: string;
@@ -253,6 +285,7 @@ describe("integration: adjust mode", () => {
       skillPackages: [],
       linkMode: "link",
       ownedPaths: [],
+      installedSkills: [],
     };
     const ctx = await detectContext(root);
     const toCopy: Answers = { ...repairAnswers(state), linkMode: "copy" };
@@ -287,6 +320,7 @@ describe("integration: adjust mode", () => {
       skillPackages: [],
       linkMode: "link",
       ownedPaths: [],
+      installedSkills: [],
     };
     const before = await readFile(join(root, "AGENTS.md"), "utf8");
     const ctx = await detectContext(root);
@@ -302,5 +336,65 @@ describe("integration: adjust mode", () => {
     expect(console.log).toHaveBeenCalledWith(
       expect.stringContaining("remove   AGENTS.md [airdy:workflow:superpowers]"),
     );
+  });
+});
+
+// Full spec line "deselect an installed git skill -> remove-dir": a REAL
+// exec-install (via the injected fake exec) records the skill in state, then an
+// interactive adjust deselects it and removes it. Distinct from the unit test
+// tests/unit/adjust-execute.test.ts:286, which hand-seeds state — this chains
+// the real install's recorded ownedPaths (the actionLabel fix) into the removal.
+describe("integration: adjust deselect removes an installed git skill (end to end)", () => {
+  it("real install records the skill, then interactive deselect removes the dir and prunes state", async () => {
+    // 1. real install of a git-URL skill through main() + the fake exec
+    await writeFile(
+      join(root, "answers.json"),
+      JSON.stringify({
+        agents: ["claude-code"],
+        projectType: "web",
+        workflows: ["none"],
+        skillPackages: [],
+        extraSkills: [
+          { source: "git", repo: "anthropics/skills", subdir: "skills/frontend-design", name: "frontend-design" },
+        ],
+        git: { kind: "skip" },
+        linkMode: "link",
+      }),
+    );
+    expect(
+      await main(["--yes", "--config", "answers.json"], root, { home, exec: fakeExec }),
+    ).toBe(0);
+
+    // recorded through the real code path — installedSkills AND ownedPaths.
+    // The ownedPaths entry is exactly what the actionLabel fix restored; without
+    // it, the exec-install dest never reaches ownedPaths and the prune below
+    // would be vacuous.
+    const installed = (await readState(root))!;
+    expect(installed.installedSkills).toEqual([
+      { name: "frontend-design", source: "anthropics/skills" },
+    ]);
+    expect(installed.ownedPaths).toContain(join(".agents", "skills", "frontend-design"));
+
+    // 2. interactive adjust that DESELECTS the git skill (extraSkills emptied).
+    // git ref -> no local source to diff -> resolveRemoveDir needs-user ->
+    // promptRemove; approve the plan (confirm) and the removal (select "remove").
+    vi.mocked(confirm).mockResolvedValue(true);
+    vi.mocked(select).mockResolvedValue("remove");
+    const ctx = await detectContext(root);
+    const deselected: Answers = { ...repairAnswers(installed), extraSkills: [] };
+    const outcome = await executeAdjust(
+      installed, deselected, ctx, root,
+      { packages: {}, modules: {} },
+      { interactive: true, dryRun: false, exec: fakeExec },
+    );
+    expect(outcome.code).toBe(0);
+
+    // 3. dir gone, and pruned from BOTH installedSkills and ownedPaths
+    await expect(
+      lstat(join(root, ".agents", "skills", "frontend-design")),
+    ).rejects.toThrow();
+    const after = (await readState(root))!;
+    expect(after.installedSkills).toEqual([]);
+    expect(after.ownedPaths).not.toContain(join(".agents", "skills", "frontend-design"));
   });
 });

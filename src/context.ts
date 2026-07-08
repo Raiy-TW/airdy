@@ -2,7 +2,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { Answers, ProjectContext } from "./types.js";
+import type { Answers, ProjectContext, WriteAction } from "./types.js";
 
 const pExecFile = promisify(execFile);
 
@@ -33,11 +33,12 @@ export async function detectContext(cwd: string): Promise<ProjectContext> {
     entries = [];
   }
   const visible = entries.filter((e) => e !== ".git");
-  const [git, claude, codex, gh] = await Promise.all([
+  const [git, claude, codex, gh, npx] = await Promise.all([
     commandExists("git"),
     commandExists("claude"),
     commandExists("codex"),
     commandExists("gh"),
+    commandExists("npx"),
   ]);
   return {
     cwd,
@@ -47,7 +48,7 @@ export async function detectContext(cwd: string): Promise<ProjectContext> {
     hasClaudeMd: await exists(join(cwd, "CLAUDE.md")),
     hasClaudeDir: await exists(join(cwd, ".claude")),
     hasAgentSetup: await exists(join(cwd, "agentsetup.json")),
-    cli: { git, claude, codex, gh },
+    cli: { git, claude, codex, gh, npx },
   };
 }
 
@@ -81,4 +82,17 @@ export function checkPreflight(
     );
   }
   return warnings;
+}
+
+export function execInstallPreflight(
+  plan: WriteAction[],
+  ctx: ProjectContext,
+): string[] {
+  const installs = plan.some((a) => a.type === "exec-install");
+  if (installs && !ctx.cli.npx) {
+    return [
+      "npx not found — skill installs will fail. Install Node.js ≥ 20 (which ships npx) first, or skip skills: https://nodejs.org",
+    ];
+  }
+  return [];
 }

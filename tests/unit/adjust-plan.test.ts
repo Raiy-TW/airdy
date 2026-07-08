@@ -30,6 +30,7 @@ function state(over: Partial<AgentSetupState> = {}): AgentSetupState {
     skillPackages: [],
     linkMode: "link",
     ownedPaths: [],
+    installedSkills: [],
     ...over,
   };
 }
@@ -212,5 +213,71 @@ describe("buildAdjustPlan", () => {
       deps(),
     );
     expect(plan).toEqual([]);
+  });
+
+  it("removes an installed skill that is no longer selected", async () => {
+    const s = state({
+      ownedPaths: [".agents/skills/frontend-design"],
+      installedSkills: [{ name: "frontend-design", source: "anthropics/skills" }],
+    });
+    const plan = await buildAdjustPlan(s, answersFrom(s), ctx, deps());
+    expect(plan).toContainEqual(
+      expect.objectContaining({ type: "remove-dir", path: ".agents/skills/frontend-design" }),
+    );
+  });
+
+  it("installs a newly selected curated skill", async () => {
+    const s = state();
+    const plan = await buildAdjustPlan(
+      s,
+      answersFrom(s, {
+        extraSkills: [
+          { source: "git", repo: "anthropics/skills", subdir: "skills/frontend-design", name: "frontend-design" },
+        ],
+      }),
+      ctx,
+      deps(),
+    );
+    expect(plan).toContainEqual(
+      expect.objectContaining({ type: "exec-install", name: "frontend-design", sourceArg: "anthropics/skills" }),
+    );
+  });
+
+  it("preserves an installed skill that is still selected (no duplicate install, no removal)", async () => {
+    const s = state({
+      ownedPaths: [".agents/skills/frontend-design"],
+      installedSkills: [{ name: "frontend-design", source: "anthropics/skills" }],
+    });
+    const plan = await buildAdjustPlan(
+      s,
+      answersFrom(s, {
+        extraSkills: [{ source: "git", repo: "anthropics/skills", name: "frontend-design" }],
+      }),
+      ctx,
+      deps(),
+    );
+    expect(plan).toEqual([]);
+  });
+
+  it("a linkMode-only adjust that keeps its installed skills proposes no exec-install", async () => {
+    const s = state({
+      linkMode: "link",
+      ownedPaths: [".agents/skills/frontend-design"],
+      installedSkills: [{ name: "frontend-design", source: "anthropics/skills" }],
+    });
+    const plan = await buildAdjustPlan(
+      s,
+      answersFrom(s, {
+        linkMode: "copy",
+        // the wizard round-trips a still-checked installed skill back as a git ref
+        extraSkills: [{ source: "git", repo: "anthropics/skills", name: "frontend-design" }],
+      }),
+      ctx,
+      deps(),
+    );
+    expect(plan.some((a) => a.type === "exec-install")).toBe(false);
+    expect(plan).toContainEqual(
+      expect.objectContaining({ type: "migrate-link", toMode: "copy" }),
+    );
   });
 });

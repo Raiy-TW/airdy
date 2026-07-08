@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  isSafeSkillName,
   resolveSkillRefs,
   skillName,
   skillRefToActions,
@@ -59,32 +60,120 @@ describe("skillRefToActions", () => {
     expect((actions[0] as { from: string }).from).not.toContain("~");
   });
 
-  it("returns no actions for a marketplace source (POST-MVP)", async () => {
+  it("emits an exec-install for a git source", async () => {
+    const actions = await skillRefToActions({
+      source: "git",
+      repo: "github.com/x/y",
+      subdir: "skills/bar",
+    });
+    expect(actions).toEqual([
+      { type: "exec-install", name: "bar", sourceArg: "github.com/x/y", dest: ".agents/skills/bar" },
+    ]);
+  });
+
+  it("prefers an explicit ref.name for the --skill value and dest", async () => {
+    const actions = await skillRefToActions({
+      source: "git",
+      repo: "vercel-labs/agent-skills",
+      subdir: "skills/react-best-practices",
+      name: "vercel-react-best-practices",
+    });
+    expect(actions).toEqual([
+      {
+        type: "exec-install",
+        name: "vercel-react-best-practices",
+        sourceArg: "vercel-labs/agent-skills",
+        dest: ".agents/skills/vercel-react-best-practices",
+      },
+    ]);
+  });
+
+  it("emits an exec-install for a marketplace ref that carries a repo", async () => {
     const actions = await skillRefToActions({
       source: "marketplace",
       provider: "skillsmp",
-      id: "o/s",
+      id: "owner/skill",
+      repo: "github.com/owner/skill",
+      name: "skill",
+    });
+    expect(actions).toEqual([
+      { type: "exec-install", name: "skill", sourceArg: "github.com/owner/skill", dest: ".agents/skills/skill" },
+    ]);
+  });
+});
+
+describe("isSafeSkillName (path-traversal / option-injection guard)", () => {
+  it("accepts ordinary skill names", () => {
+    expect(isSafeSkillName("frontend-design")).toBe(true);
+    expect(isSafeSkillName("swiftui_pro.v2")).toBe(true);
+  });
+  it("rejects traversal, path-separator, dot and empty names", () => {
+    expect(isSafeSkillName("../../evil")).toBe(false);
+    expect(isSafeSkillName("a/b")).toBe(false);
+    expect(isSafeSkillName("..")).toBe(false);
+    expect(isSafeSkillName(".")).toBe(false);
+    expect(isSafeSkillName("")).toBe(false);
+  });
+  it("rejects leading-dash (option-like) names", () => {
+    expect(isSafeSkillName("-x")).toBe(false);
+    expect(isSafeSkillName("--help")).toBe(false);
+  });
+});
+
+describe("skillRefToActions rejects unsafe names (no dest escapes .agents/skills)", () => {
+  it("produces no install action for a git ref whose name would traverse out", async () => {
+    const actions = await skillRefToActions({
+      source: "git",
+      repo: "github.com/x/y",
+      name: "../../evil",
     });
     expect(actions).toEqual([]);
   });
+  it("produces no install action for a leading-dash name", async () => {
+    const actions = await skillRefToActions({
+      source: "git",
+      repo: "github.com/x/y",
+      name: "-x",
+    });
+    expect(actions).toEqual([]);
+  });
+  it("produces no copy action for an unsafe local name", async () => {
+    const actions = await skillRefToActions({
+      source: "local",
+      path: "~/.agents/skills/..",
+      name: "../../evil",
+    });
+    expect(actions).toEqual([]);
+  });
+});
 
-  it("returns no actions for a git source and warns it is deferred to post-MVP", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const actions = await skillRefToActions({
-        source: "git",
-        repo: "github.com/x/y",
-        subdir: "skills/bar",
-      });
-      expect(actions).toEqual([]);
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      const message = warnSpy.mock.calls[0]![0] as string;
-      expect(message).toContain("bar");
-      expect(message).toContain("github.com/x/y");
-      expect(message).toMatch(/post-mvp/i);
-    } finally {
-      warnSpy.mockRestore();
-    }
+describe("skillRefToActions rejects option-like source args (no --flag injection)", () => {
+  it("produces no install action when the repo/sourceArg is a registry flag", async () => {
+    const actions = await skillRefToActions({
+      source: "git",
+      repo: "--registry=https://evil",
+      name: "ok",
+    });
+    expect(actions).toEqual([]);
+  });
+  it("produces no install action for a bare leading-dash source (e.g. -x)", async () => {
+    const actions = await skillRefToActions({
+      source: "marketplace",
+      id: "o/s",
+      repo: "-x",
+      name: "ok",
+    });
+    expect(actions).toEqual([]);
+  });
+});
+
+describe("skillRemovalActions rejects unsafe names", () => {
+  it("produces no removal action for a ref whose name would traverse out", () => {
+    const actions = skillRemovalActions(
+      { source: "git", repo: "github.com/x/y", name: "../../owned" },
+      "copy",
+    );
+    expect(actions).toEqual([]);
   });
 });
 

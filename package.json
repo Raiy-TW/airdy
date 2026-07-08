@@ -1,6 +1,6 @@
 {
   "name": "airdy",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Interactive project setup wizard for coding agents (claude-code, codex)",
   "keywords": [
     "cli",
@@ -30,7 +30,8 @@
   },
   "files": [
     "dist",
-    "bin"
+    "bin",
+    "data"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

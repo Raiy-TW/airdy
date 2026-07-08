@@ -11,11 +11,26 @@ import {
   rm,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import type { ExecReport, RemovalAction, WriteAction } from "../types.js";
+import { execFile } from "node:child_process";
+import type { ExecFn, ExecReport, RemovalAction, WriteAction } from "../types.js";
 import { mergeMarkdown, removeMarkdownSection } from "../merge/markdown.js";
 import { deepMergeJson, removeJson } from "../merge/json.js";
 
+const defaultExec: ExecFn = (cmd, args, opts) =>
+  new Promise((resolve) => {
+    execFile(cmd, args, { cwd: opts.cwd }, (err, stdout, stderr) => {
+      const code =
+        err && typeof (err as { code?: unknown }).code === "number"
+          ? ((err as { code: number }).code)
+          : err
+            ? 1
+            : 0;
+      resolve({ code, stdout: stdout ?? "", stderr: stderr ?? "" });
+    });
+  });
+
 function label(action: WriteAction): string {
+  if (action.type === "exec-install") return action.dest;
   if ("path" in action) return action.path;
   return `${action.from} -> ${action.to}`;
 }
@@ -123,10 +138,15 @@ export function isRemovalOrMigration(
   );
 }
 
+export function continuesOnFailure(action: WriteAction): boolean {
+  return isRemovalOrMigration(action) || action.type === "exec-install";
+}
+
 async function applyAction(
   action: WriteAction,
   root: string,
   realRoot: string,
+  exec: ExecFn,
 ): Promise<"applied" | "skipped"> {
   switch (action.type) {
     case "write-file": {
@@ -304,13 +324,44 @@ async function applyAction(
       await symlink(action.target, abs);
       return "applied";
     }
+    case "exec-install": {
+      const abs = await containedDest(root, realRoot, action.dest, {
+        checkFinalPath: false,
+      });
+      // idempotent: a present dest means the skill is already installed
+      if (await pathExists(abs)) return "skipped";
+      const add = await exec(
+        "npx",
+        ["skills", "add", action.sourceArg, "--skill", action.name, "-y"],
+        { cwd: root },
+      );
+      if (add.code !== 0) {
+        throw new Error(
+          `npx skills add failed for ${action.name} (${action.sourceArg}): ${add.stderr.trim() || `exit ${add.code}`}`,
+        );
+      }
+      // validation is advisory: a failure warns but does not fail the install
+      const val = await exec(
+        "npx",
+        ["skills-ref", "validate", action.dest],
+        { cwd: root },
+      );
+      if (val.code !== 0) {
+        console.warn(
+          `airdy: skills-ref validate reported issues for ${action.dest}: ${val.stderr.trim() || val.stdout.trim() || `exit ${val.code}`}`,
+        );
+      }
+      return "applied";
+    }
   }
 }
 
 export async function executePlan(
   actions: WriteAction[],
   root: string,
+  opts: { exec?: ExecFn } = {},
 ): Promise<ExecReport> {
+  const exec = opts.exec ?? defaultExec;
   const report: ExecReport = {
     applied: [],
     skipped: [],
@@ -321,7 +372,7 @@ export async function executePlan(
   const realRoot = await realpath(resolve(root));
   for (const action of actions) {
     try {
-      const result = await applyAction(action, root, realRoot);
+      const result = await applyAction(action, root, realRoot, exec);
       if (result === "applied") report.applied.push(label(action));
       else report.skipped.push(label(action));
     } catch (err) {
@@ -329,8 +380,7 @@ export async function executePlan(
         action,
         error: err instanceof Error ? err.message : String(err),
       };
-      if (isRemovalOrMigration(action)) {
-        // a failed removal stops only that item; the rest still run
+      if (continuesOnFailure(action)) {
         report.failures.push(failure);
         continue;
       }

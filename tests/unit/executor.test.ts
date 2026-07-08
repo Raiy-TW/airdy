@@ -524,3 +524,64 @@ describe("executePlan", () => {
     expect(await readFile(join(root, "after.txt"), "utf8")).toBe("ok");
   });
 });
+
+import type { ExecFn } from "../../src/types.js";
+
+describe("exec-install action", () => {
+  it("runs `npx skills add … -y` then validates, and reports applied", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "airdy-exec-"));
+    const calls: string[][] = [];
+    const exec: ExecFn = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const report = await executePlan(
+      [{ type: "exec-install", name: "frontend-design", sourceArg: "anthropics/skills", dest: ".agents/skills/frontend-design" }],
+      dir,
+      { exec },
+    );
+    expect(report.applied).toContain(".agents/skills/frontend-design");
+    expect(calls[0]).toEqual([
+      "npx", "skills", "add", "anthropics/skills", "--skill", "frontend-design", "-y",
+    ]);
+    expect(calls[1]).toEqual([
+      "npx", "skills-ref", "validate", ".agents/skills/frontend-design",
+    ]);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("skips exec-install when the dest already exists (idempotent)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "airdy-exec-"));
+    await mkdir(join(dir, ".agents/skills/frontend-design"), { recursive: true });
+    let called = false;
+    const exec: ExecFn = async () => { called = true; return { code: 0, stdout: "", stderr: "" }; };
+    const report = await executePlan(
+      [{ type: "exec-install", name: "frontend-design", sourceArg: "anthropics/skills", dest: ".agents/skills/frontend-design" }],
+      dir,
+      { exec },
+    );
+    expect(report.skipped).toContain(".agents/skills/frontend-design");
+    expect(called).toBe(false);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("continues past a failed exec-install (failures[], not fail-stop)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "airdy-exec-"));
+    const exec: ExecFn = async (_cmd, args) =>
+      args.includes("add")
+        ? { code: 1, stdout: "", stderr: "network down" }
+        : { code: 0, stdout: "", stderr: "" };
+    const report = await executePlan(
+      [
+        { type: "exec-install", name: "a", sourceArg: "x/y", dest: ".agents/skills/a" },
+        { type: "write-file", path: "AFTER.txt", mode: "create", contents: "ok" },
+      ],
+      dir,
+      { exec },
+    );
+    expect(report.failed).toBeNull();
+    expect(report.failures).toHaveLength(1);
+    expect(report.applied).toContain("AFTER.txt");
+    await rm(dir, { recursive: true, force: true });
+  });
+});

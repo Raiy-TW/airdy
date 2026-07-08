@@ -59,9 +59,11 @@ const ctx = {} as ProjectContext;
 describe("buildPlan", () => {
   it("emits the full file-output matrix in dependency order", async () => {
     const plan = await buildPlan(answers(), ctx, deps());
-    const paths = plan.map((a) =>
-      "path" in a ? a.path : `${a.from}->${a.to}`,
-    );
+    const paths = plan.map((a) => {
+      if (a.type === "copy-dir") return `${a.from}->${a.to}`;
+      if (a.type === "exec-install") return `npx skills add ${a.sourceArg} --skill ${a.name}`;
+      return a.path;
+    });
     expect(paths).toContain("AGENTS.md");
     expect(paths).toContain(".gitignore");
     expect(paths).toContain("CLAUDE.md");
@@ -120,5 +122,20 @@ describe("describePlan", () => {
     const text = describePlan(plan);
     expect(text.split("\n").length).toBe(plan.length);
     expect(text).toContain("AGENTS.md");
+  });
+
+  it("renders a non-empty install line for an exec-install action", () => {
+    const text = describePlan([
+      {
+        type: "exec-install",
+        name: "frontend-design",
+        sourceArg: "anthropics/skills",
+        dest: ".agents/skills/frontend-design",
+      },
+    ]);
+    expect(text).toContain("install");
+    expect(text).toContain("frontend-design");
+    expect(text).toContain("anthropics/skills");
+    expect(text.trim()).not.toBe("");
   });
 });

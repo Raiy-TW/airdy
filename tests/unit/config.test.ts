@@ -6,7 +6,6 @@ import {
   loadUserConfig,
   mergePackages,
   loadAnswersFromConfig,
-  BUILTIN_PACKAGES,
 } from "../../src/config/user.js";
 
 let home: string;
@@ -55,30 +54,10 @@ describe("loadUserConfig", () => {
 });
 
 describe("mergePackages", () => {
-  it("overlays user packages on the built-ins", () => {
-    const merged = mergePackages({
-      packages: { extra: { description: "x", skills: [] } },
-      preferences: {},
-      presetSources: [],
-    });
-    expect(merged.extra).toBeDefined();
-    for (const key of Object.keys(BUILTIN_PACKAGES))
-      expect(merged[key]).toBeDefined();
-  });
-
-  it("user packages override builtin packages with the same key", () => {
-    const customSkill = { source: "local" as const, path: "custom-skill" };
-    const merged = mergePackages({
-      packages: {
-        core: { description: "User core override", skills: [customSkill] },
-      },
-      preferences: {},
-      presetSources: [],
-    });
-    expect(merged.core.description).toBe("User core override");
-    expect(merged.core.skills).toEqual([customSkill]);
-    expect(merged.web).toBeDefined();
-    expect(merged.backend).toBeDefined();
+  it("mergePackages returns only the user's own packages (no built-ins)", () => {
+    expect(mergePackages({ packages: {}, preferences: {}, presetSources: [] })).toEqual({});
+    const mine = { "my-pkg": { description: "d", skills: [] } };
+    expect(mergePackages({ packages: mine, preferences: {}, presetSources: [] })).toEqual(mine);
   });
 });
 

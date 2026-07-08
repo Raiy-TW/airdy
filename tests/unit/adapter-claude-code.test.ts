@@ -75,6 +75,7 @@ function baseState(over: Partial<AgentSetupState> = {}): AgentSetupState {
     skillPackages: [],
     linkMode: "link",
     ownedPaths: [],
+    installedSkills: [],
     ...over,
   };
 }

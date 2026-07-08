@@ -3,9 +3,12 @@ import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
+import { multiselect } from "@clack/prompts";
 import { main } from "../../src/main.js";
 import { repairAnswers } from "../../src/state/agentsetup.js";
-import type { AgentSetupState } from "../../src/types.js";
+import { loadCurated } from "../../src/marketplace/curated.js";
+import { refreshCurated } from "../../src/marketplace/refresh.js";
+import type { AgentSetupState, CuratedEntry } from "../../src/types.js";
 
 // Queue-driven clack mock (same pattern as tests/unit/adjust-wizard.test.ts):
 // only the interactive-adjust tests push answers; the --yes and corrupt-state
@@ -26,6 +29,26 @@ vi.mock("@clack/prompts", () => ({
   multiselect: vi.fn(mocks.next),
   confirm: vi.fn(mocks.next),
   text: vi.fn(mocks.next),
+}));
+
+// A deliberately POPULATED curated catalog: proves the adjust path never
+// touches it (never calls loadCurated/refreshCurated, never pre-checks a
+// curated entry) even when a live catalog is available. If adjust regressed
+// to loading curated, loadCurated below would fire and the initialValues
+// assertion would see `curated:` entries.
+const CURATED_SAMPLE: CuratedEntry[] = [
+  {
+    name: "frontend-design",
+    description: "UI",
+    source: { repo: "anthropics/skills", subdir: "skills/frontend-design" },
+    projectTypes: ["web", "minimal"],
+  },
+];
+vi.mock("../../src/marketplace/curated.js", () => ({
+  loadCurated: vi.fn(() => CURATED_SAMPLE),
+}));
+vi.mock("../../src/marketplace/refresh.js", () => ({
+  refreshCurated: vi.fn(async (snapshot: CuratedEntry[]) => snapshot),
 }));
 
 let root: string;
@@ -55,6 +78,7 @@ describe("repairAnswers", () => {
       skillPackages: ["core"],
       linkMode: "copy",
       ownedPaths: ["CLAUDE.md"],
+      installedSkills: [],
     };
     expect(repairAnswers(state)).toEqual({
       agents: ["claude-code"],
@@ -67,6 +91,23 @@ describe("repairAnswers", () => {
       linkMode: "copy",
       autoLaunch: false,
     });
+  });
+
+  it("rebuilds extraSkills from installedSkills for reinstall", () => {
+    const state: AgentSetupState = {
+      version: 1,
+      agents: ["claude-code"],
+      launchAgent: "claude-code",
+      projectType: "backend",
+      workflows: ["none"],
+      skillPackages: [],
+      linkMode: "link",
+      ownedPaths: [],
+      installedSkills: [{ name: "frontend-design", source: "anthropics/skills" }],
+    };
+    expect(repairAnswers(state).extraSkills).toEqual([
+      { source: "git", repo: "anthropics/skills", name: "frontend-design" },
+    ]);
   });
 });
 
@@ -123,6 +164,7 @@ describe("main dispatch: interactive adjust", () => {
     skillPackages: [],
     linkMode: "link",
     ownedPaths: [],
+    installedSkills: [],
   };
 
   it("routes interactive + valid state into adjust mode and early-exits on no changes", async () => {
@@ -132,14 +174,13 @@ describe("main dispatch: interactive adjust", () => {
     );
     const before = await readFile(join(root, "agentsetup.json"), "utf8");
     // adjust-wizard prompt order: agents, projectType, workflows,
-    // skillPackages, extraUrls, linkMode, launch-confirm (single agent) —
-    // every answer identical to state, launch declined.
+    // skills-multiselect, linkMode, launch-confirm (single agent) — every
+    // answer identical to state, launch declined.
     mocks.queue.push(
       ["claude-code"],
       "minimal",
       ["superpowers"],
       [],
-      "",
       "link",
       false,
     );
@@ -150,6 +191,40 @@ describe("main dispatch: interactive adjust", () => {
     // early exit writes nothing: state byte-identical, no wizard-plan files
     expect(await readFile(join(root, "agentsetup.json"), "utf8")).toBe(before);
     await expect(readFile(join(root, "AGENTS.md"), "utf8")).rejects.toThrow();
+  });
+
+  it("never loads curated suggestions nor pre-checks them in adjust mode", async () => {
+    await writeFile(
+      join(root, "agentsetup.json"),
+      JSON.stringify(state, null, 2) + "\n",
+    );
+    mocks.queue.push(
+      ["claude-code"],
+      "minimal",
+      ["superpowers"],
+      [],
+      "link",
+      false,
+    );
+    const code = await main([], root, { home, isTTY: true });
+    expect(code).toBe(0);
+    // invariant (Task 15/16): adjust/--yes must not touch curated.json or the
+    // network — even though a populated catalog is mocked as available.
+    expect(loadCurated).not.toHaveBeenCalled();
+    expect(refreshCurated).not.toHaveBeenCalled();
+    // skills multiselect is the 3rd multiselect (agents, workflows, skills):
+    // it must offer/pre-check NO curated entry — pre-checking one would slip an
+    // unrequested exec-install past the "Planned changes" review if accepted.
+    const skillsCall = vi.mocked(multiselect).mock.calls[2][0] as {
+      options: { value: string }[];
+      initialValues?: string[];
+    };
+    expect(
+      (skillsCall.initialValues ?? []).some((v) => v.startsWith("curated:")),
+    ).toBe(false);
+    expect(skillsCall.options.some((o) => o.value.startsWith("curated:"))).toBe(
+      false,
+    );
   });
 
   it("applies a workflow deselection end-to-end and gates the launch", async () => {
@@ -174,7 +249,6 @@ describe("main dispatch: interactive adjust", () => {
       "minimal",
       ["none"],
       [],
-      "",
       "link",
       false, // launch-confirm: print only
       true, // confirmPlan: apply

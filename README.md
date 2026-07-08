@@ -18,10 +18,44 @@ Run it in the directory you want to set up. The wizard walks these steps:
 2. Project type (web, mobile-app, backend, desktop, oss-fork, minimal) — this
    pre-selects the suggested skill packages for that type.
 3. Development workflows (superpowers, verify-loop, ship-gate, none).
-4. Skill packages to install.
-5. Extra skills by git URL (optional; git installs land post-MVP).
-6. Git setup (`git init`, `git clone`, `gh repo create`, or skip).
-7. Which agent to launch — or print the launch command and exit.
+4. Skills — a single screen with curated picks for your project type
+   pre-selected, plus options to search the marketplace or add a skill by git
+   URL (see [Skills](#skills) below).
+5. Git setup (`git init`, `git clone`, `gh repo create`, or skip).
+6. Which agent to launch — or print the launch command and exit.
+
+## Skills
+
+The skills step is one screen. Curated skills for your project type (bundled
+in `data/curated.json`, refreshed against a live feed with a 24h cache — a
+network failure or a corrupt bundled snapshot degrade silently to no/stale
+suggestions rather than aborting the wizard) come pre-selected; any packages
+from your user config are listed alongside them. Two more options sit at the
+end of the same list:
+
+- **Search marketplace…** — queries SkillsMP anonymously (50 searches/day).
+  Pick any number of results, then search again or submit an empty query to
+  finish. Hitting the daily quota (HTTP 429) prints a message telling you to
+  add an API key or add the skill by git URL instead, and the wizard keeps
+  going rather than aborting. Add `preferences.skillsmpApiKey` in
+  `~/.config/airdy/config.json` to raise the quota.
+- **Advanced: add by git URL** — paste one or more comma-separated git URLs
+  (e.g. `github.com/owner/repo/skills/foo`) to install a skill that isn't in
+  the marketplace or curated set.
+
+Every non-local skill — curated, a marketplace search result, or a pasted git
+URL — installs the same way: `npx skills add <source> --skill <name> -y`, so
+`npx` must be on PATH. If it isn't, airdy warns before writing rather than
+failing partway through an otherwise-successful plan. Installed skills are
+recorded in `agentsetup.json` (`installedSkills`), so a later adjust round
+can list and remove them (see below).
+
+Non-interactive runs (`--yes`) never open curated suggestions or the
+marketplace search loop. With `--config <file>`, skills come from that
+file's `skillPackages` and `extraSkills`; without `--config`, in a project
+with recorded state, `--yes` re-applies the recorded skill set as-is
+(repair), reinstalling any recorded `installedSkills` whose directory is
+missing.
 
 ## Flags
 
@@ -40,7 +74,9 @@ Optional user config lives at `~/.config/airdy/config.json`:
 
 - `packages` — named skill packages (merged over the built-ins).
 - `presetSources` — directories holding workflow modules loaded by path.
-- `preferences` — defaults such as `linkMode` (`link` or `copy`).
+- `preferences` — defaults such as `linkMode` (`link` or `copy`) and
+  `skillsmpApiKey` (raises the SkillsMP anonymous search quota above
+  50/day).
 
 ## What it writes
 
@@ -73,16 +109,16 @@ only what you change is applied. Deselecting a workflow removes its AGENTS.md
 section, its hooks from `.claude/settings.json`, and its installed files;
 deselecting a skill package removes the installed skill directories;
 deselecting an agent retracts that agent's files; switching the skills mode
-migrates `.claude/skills` between symlink and copy. When removing or migrating,
-anything airdy cannot verify it wrote verbatim (edited sections, edited hooks,
-drifted copies) is asked about first — and skipped under `--yes`. (Re-installing
-an owned skills directory in copy mode still overwrites drifted copies silently
+migrates `.claude/skills` between symlink and copy. Every currently installed
+skill — whether it came from a curated pick, a marketplace search, or a
+pasted git URL — is listed pre-checked too (see [Skills](#skills));
+deselecting one removes its directory. When removing or migrating, anything
+airdy cannot verify it wrote verbatim (edited sections, edited hooks, drifted
+copies) is asked about first — and skipped under `--yes`. (Re-installing an
+owned skills directory in copy mode still overwrites drifted copies silently
 — MVP ownership semantics.) The one-shot git step never re-runs in adjust mode,
 and a changed project type only updates the recorded setting (the AGENTS.md
 template is not re-applied).
-
-Extra skills added by git URL are not recorded in `agentsetup.json`, so a later
-adjust round cannot deselect them — remove their directories manually.
 
 If `agentsetup.json` cannot be parsed, airdy stops with an explicit error
 instead of silently treating the project as fresh or brownfield. Delete the file
@@ -115,5 +151,6 @@ remote or data-only attack.
 
 ## Scope
 
-This is the MVP. Local skill packages install by copying a directory. Git-source
-and marketplace skill installs are stubbed and land post-MVP.
+This is the MVP. Local skill packages install by copying a directory; curated,
+marketplace-search, and git-URL skills install by shelling out to `npx skills
+add` (see [Skills](#skills)).

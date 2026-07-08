@@ -20,14 +20,22 @@ function fakeContext(
     hasClaudeMd: false,
     hasClaudeDir: false,
     hasAgentSetup: false,
-    cli: { git: false, claude: false, codex: true, gh: false, ...over },
+    cli: { git: false, claude: false, codex: true, gh: false, npx: false, ...over },
   };
 }
 
 vi.mock("../../src/context.js", () => ({
   detectContext: vi.fn(async () => fakeContext()),
   checkPreflight: vi.fn(() => []),
+  execInstallPreflight: vi.fn(() => []),
   commandExists: vi.fn(async () => false),
+}));
+
+// main() now eagerly refreshes curated suggestions (real network fetch) before
+// calling runWizard, even though runWizard itself is mocked below — stub the
+// refresh so these tests stay hermetic (no live skillsmp.com fetch).
+vi.mock("../../src/marketplace/refresh.js", () => ({
+  refreshCurated: vi.fn(async (snapshot: unknown) => snapshot),
 }));
 
 vi.mock("../../src/prompts/wizard.js", () => ({

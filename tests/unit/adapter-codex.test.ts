@@ -45,6 +45,7 @@ describe("codexAdapter.retract", () => {
     skillPackages: [],
     linkMode: "link",
     ownedPaths: [".codex/config.toml", "AGENTS.md"],
+    installedSkills: [],
   };
 
   it("removes only owned paths under .codex/", () => {

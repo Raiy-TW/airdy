@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, mkdir, writeFile, readFile, lstat, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { confirm } from "@clack/prompts";
+import { confirm, select } from "@clack/prompts";
 import { executeAdjust } from "../../src/main.js";
 import { executePlan } from "../../src/plan/executor.js";
 import { builtinSuperpowersActions } from "../../src/workflows/module.js";
@@ -13,8 +13,9 @@ import type {
   SkillsPackage,
 } from "../../src/types.js";
 
-// Only the interactive-abort test drives a prompt; everything else runs
-// non-interactive and never touches these mocks.
+// Only the interactive tests (abort, and the installed-skill removal below)
+// drive a prompt; everything else runs non-interactive and never touches
+// these mocks.
 vi.mock("@clack/prompts", () => ({
   intro: vi.fn(),
   outro: vi.fn(),
@@ -51,6 +52,7 @@ function state(over: Partial<AgentSetupState> = {}): AgentSetupState {
     skillPackages: [],
     linkMode: "link",
     ownedPaths: [],
+    installedSkills: [],
     ...over,
   };
 }
@@ -259,5 +261,87 @@ describe("executeAdjust", () => {
     expect(console.log).toHaveBeenCalledWith("Aborted.");
     expect(await readFile(join(root, "AGENTS.md"), "utf8")).toBe(before);
     await expect(lstat(join(root, "agentsetup.json"))).rejects.toThrow();
+  });
+
+  // Carry-forward regression (Task 16 review): the state write used to be the
+  // 2-arg `stateAction(persistedAnswers, newOwned)`, which defaults
+  // installedSkills to [] — wiping every recorded install on ANY adjust run,
+  // even one that never touches skills at all.
+  it("preserves installedSkills when the run does not touch skills", async () => {
+    const installed = [{ name: "frontend-design", source: "anthropics/skills" }];
+    const s = state({ installedSkills: installed });
+    const outcome = await executeAdjust(
+      s,
+      answersFrom(s, { projectType: "web" }), // forces a state write with an empty plan
+      ctx,
+      root,
+      { packages, modules: {} },
+      opts,
+    );
+    expect(outcome).toEqual({ code: 0, launch: true });
+    const persisted = JSON.parse(await readFile(join(root, "agentsetup.json"), "utf8"));
+    expect(persisted.installedSkills).toEqual(installed);
+  });
+
+  it("warns up front when an adjust plan installs skills but npx is missing", async () => {
+    // A newly added git skill produces an exec-install; without npx the fresh
+    // wizard warns before writing (main.ts), adjust must do the same instead of
+    // only surfacing a post-hoc "removal step(s) failed"-style error.
+    const ctxNoNpx: ProjectContext = {
+      cwd: root,
+      isEmpty: false,
+      isGitRepo: false,
+      hasAgentsMd: false,
+      hasClaudeMd: false,
+      hasClaudeDir: false,
+      hasAgentSetup: true,
+      cli: { git: true, claude: true, codex: true, gh: true, npx: false },
+    };
+    const s = state({ workflows: ["none"] });
+    // stub exec so no real `npx` is spawned; the preflight warning is what we assert
+    const exec = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    const outcome = await executeAdjust(
+      s,
+      answersFrom(s, {
+        extraSkills: [{ source: "git", repo: "owner/repo", name: "newskill" }],
+      }),
+      ctxNoNpx,
+      root,
+      { packages, modules: {} },
+      { interactive: false, dryRun: false, exec },
+    );
+    expect(outcome.code).toBe(0);
+    expect(console.warn).toHaveBeenCalledWith(
+      expect.stringContaining("npx not found"),
+    );
+  });
+
+  it("removes a deselected installed skill and prunes it from installedSkills", async () => {
+    await mkdir(join(root, ".agents", "skills", "frontend-design"), { recursive: true });
+    await writeFile(join(root, ".agents", "skills", "frontend-design", "SKILL.md"), "hi");
+    // the removal has no local source to diff against (content-match safety
+    // net), so it needs-user; approve it via the interactive prompts.
+    vi.mocked(confirm).mockResolvedValue(true);
+    vi.mocked(select).mockResolvedValue("remove");
+    const installed = [{ name: "frontend-design", source: "anthropics/skills" }];
+    const s = state({
+      installedSkills: installed,
+      ownedPaths: [".agents/skills/frontend-design"],
+    });
+    const outcome = await executeAdjust(
+      s,
+      answersFrom(s),
+      ctx,
+      root,
+      { packages, modules: {} },
+      { interactive: true, dryRun: false },
+    );
+    expect(outcome.code).toBe(0);
+    await expect(
+      lstat(join(root, ".agents/skills/frontend-design")),
+    ).rejects.toThrow();
+    const persisted = JSON.parse(await readFile(join(root, "agentsetup.json"), "utf8"));
+    expect(persisted.installedSkills).toEqual([]);
+    expect(persisted.ownedPaths).not.toContain(".agents/skills/frontend-design");
   });
 });

@@ -1,24 +1,29 @@
 import { basename, isAbsolute, join } from "node:path";
 import { readdir, readFile, lstat, readlink } from "node:fs/promises";
 import { spawn as nodeSpawn } from "node:child_process";
+import { homedir } from "node:os";
 import type {
   AgentId,
   AgentSetupState,
   Answers,
+  CuratedEntry,
+  ExecFn,
   ExecReport,
+  InstalledSkill,
   ProjectContext,
   RemovalAction,
   WriteAction,
 } from "./types.js";
 import { parseArgs } from "./cli/args.js";
 import { getVersion } from "./version.js";
-import { detectContext, checkPreflight } from "./context.js";
+import { detectContext, checkPreflight, execInstallPreflight } from "./context.js";
 import {
   loadUserConfig,
   mergePackages,
   loadAnswersFromConfig,
 } from "./config/user.js";
 import { readState, repairAnswers, stateAction } from "./state/agentsetup.js";
+import { nextInstalledSkills } from "./state/installed.js";
 import { buildAdjustPlan, stateChanged } from "./plan/adjust.js";
 import type { AdjustDeps } from "./plan/adjust.js";
 import { buildPlan, describePlan } from "./plan/builder.js";
@@ -54,6 +59,9 @@ import {
 } from "./prompts/wizard.js";
 import { runAdjustWizard } from "./prompts/adjust.js";
 import { scanBrownfield, describeBrownfield } from "./scan/brownfield.js";
+import { loadCurated } from "./marketplace/curated.js";
+import { refreshCurated } from "./marketplace/refresh.js";
+import { searchSkillsMp } from "./marketplace/skillsmp.js";
 
 export interface SpawnedChild {
   on(event: "exit", listener: (code: number | null) => void): SpawnedChild;
@@ -70,6 +78,7 @@ export interface MainDeps {
   spawn?: SpawnFn;
   home?: string;
   isTTY?: boolean;
+  exec?: ExecFn;
 }
 
 async function loadPresetModules(
@@ -314,11 +323,17 @@ export async function resolvePlanConflicts(
 // The executor's applied/skipped entries are labels; map an action back to the
 // project-relative destination path it actually writes.
 function actionLabel(a: WriteAction): string {
-  return "path" in a ? a.path : `${a.from} -> ${a.to}`;
+  if (a.type === "copy-dir") return `${a.from} -> ${a.to}`;
+  // must match executor's label() (plan/executor.ts): report.applied stores an
+  // exec-install by its dest, so ownership tracking keys on dest here too.
+  if (a.type === "exec-install") return a.dest;
+  return a.path;
 }
 
 function actionDest(a: WriteAction): string {
-  return a.type === "copy-dir" ? a.to : a.path;
+  if (a.type === "copy-dir") return a.to;
+  if (a.type === "exec-install") return a.dest;
+  return a.path;
 }
 
 // Only actions that wholly create/replace their destination confer ownership;
@@ -328,7 +343,8 @@ function isAuthoringAction(action: WriteAction): boolean {
   return (
     action.type === "write-file" ||
     action.type === "symlink" ||
-    action.type === "copy-dir"
+    action.type === "copy-dir" ||
+    action.type === "exec-install"
   );
 }
 
@@ -412,7 +428,7 @@ export async function executeAdjust(
   ctx: ProjectContext,
   cwd: string,
   deps: AdjustDeps,
-  opts: { interactive: boolean; dryRun: boolean },
+  opts: { interactive: boolean; dryRun: boolean; exec?: ExecFn },
 ): Promise<AdjustOutcome> {
   const plan = await buildAdjustPlan(state, answers, ctx, deps);
   if (plan.length === 0 && !stateChanged(state, answers)) {
@@ -450,7 +466,11 @@ export async function executeAdjust(
     console.log(`Skipped (needs manual review): ${conflictSkipped.join(", ")}`);
   }
 
-  const report = await executePlan(finalPlan, cwd);
+  // Adjust can add skills via search / git-URL too, which become exec-installs;
+  // warn up front when npx is missing (mirrors the fresh-wizard preflight in
+  // main()) instead of only surfacing a post-hoc install failure.
+  for (const w of execInstallPreflight(finalPlan, ctx)) console.warn(`! ${w}`);
+  const report = await executePlan(finalPlan, cwd, { exec: opts.exec });
 
   // A skipped/failed linkMode migration must not be recorded as done: keep the
   // old mode so a later repair run cannot silently discard kept local edits.
@@ -471,8 +491,9 @@ export async function executeAdjust(
   }
 
   const newOwned = nextOwnedPaths(state.ownedPaths, finalPlan, report);
+  const newInstalled = nextInstalledSkills(state.installedSkills, finalPlan, report);
   const stateReport = await executePlan(
-    [stateAction(persistedAnswers, newOwned)],
+    [stateAction(persistedAnswers, newOwned, newInstalled)],
     cwd,
   );
   if (stateReport.failed) {
@@ -484,7 +505,7 @@ export async function executeAdjust(
   if (report.failures.length > 0) {
     console.error(`\n${report.failures.length} removal step(s) failed:`);
     for (const f of report.failures) {
-      const dest = "path" in f.action ? f.action.path : f.action.to;
+      const dest = actionDest(f.action);
       console.error(`  ${dest}: ${f.error}`);
     }
     console.error(
@@ -548,6 +569,21 @@ export async function main(
   const modules = await loadPresetModules(userConfig.presetSources);
   const state = await readState(cwd);
   const ownedPaths = state?.ownedPaths ?? [];
+  const priorInstalled: InstalledSkill[] = state?.installedSkills ?? [];
+  const homeDir = deps.home ?? homedir();
+  const cacheDir = join(homeDir, ".config", "airdy");
+
+  // Marketplace search closure, shared by the adjust and fresh-wizard skills
+  // steps (both offer the "search marketplace" sub-flow). Curated *suggestions*
+  // are deliberately NOT loaded here: only the fresh-wizard branch loads them
+  // (see below), so adjust and --yes never touch curated.json or the network
+  // (Task 15/16 invariant). Adjust is for tuning an existing config — it lists
+  // installed skills + selected packages; new skills come via search / git-URL.
+  const searchSkills = (q: string) =>
+    searchSkillsMp(q, {
+      fetchImpl: fetch,
+      apiKey: userConfig.preferences.skillsmpApiKey,
+    });
 
   // brownfield pre-scan (spec Phase 3): no recorded state, but existing agent
   // config on disk. A corrupt state file is NOT brownfield — the dispatch
@@ -579,8 +615,11 @@ export async function main(
       console.error(CORRUPT_STATE_MSG);
       return 1;
     }
-    // adjust mode: per-item menu prefilled from state; git never re-runs
-    const adjusted = await runAdjustWizard(userConfig, state);
+    // adjust mode: per-item menu prefilled from state; git never re-runs.
+    // No curated suggestions — see searchSkills comment (invariant).
+    const adjusted = await runAdjustWizard(userConfig, state, {
+      search: searchSkills,
+    });
     if (!adjusted) {
       console.log("Cancelled.");
       return 1;
@@ -592,7 +631,7 @@ export async function main(
       ctx,
       cwd,
       { packages, modules },
-      { interactive, dryRun: args.dryRun },
+      { interactive, dryRun: args.dryRun, exec: deps.exec },
     );
     if (outcome.code !== 0 || !outcome.launch || !adjusted.launchAgent) {
       return outcome.code;
@@ -610,7 +649,29 @@ export async function main(
         return 1;
       }
     }
-    const result = await runWizard(ctx, userConfig, {});
+    // Curated suggestions for the wizard's skills step: the bundled snapshot
+    // refreshed against the live feed with a 24h cache (best-effort — network
+    // or a corrupt bundled snapshot degrade to no/stale suggestions rather than
+    // aborting the wizard). Loaded here — in the fresh-wizard branch only — so
+    // adjust and --yes never touch curated.json or the network.
+    let suggestions: CuratedEntry[] = [];
+    try {
+      const snapshot = loadCurated();
+      suggestions = await refreshCurated(snapshot, {
+        fetchImpl: fetch,
+        now: Date.now,
+        cacheDir,
+      });
+    } catch {
+      // corrupt bundled snapshot: proceed with no suggestions rather than abort;
+      // the loadCurated error message (reinstall hint) is surfaced by --version
+      // health paths, not the happy path.
+      suggestions = [];
+    }
+    const result = await runWizard(ctx, userConfig, {}, {
+      suggestions,
+      search: searchSkills,
+    });
     if (!result) {
       console.log("Cancelled.");
       return 1;
@@ -669,12 +730,17 @@ export async function main(
     }
   }
 
-  const report = await executePlan(finalPlan, cwd);
+  for (const w of execInstallPreflight(finalPlan, ctx)) console.warn(`! ${w}`);
+  const report = await executePlan(finalPlan, cwd, { exec: deps.exec });
 
   // Persist provenance: union prior ownedPaths with the destinations actually
   // written this run (even on a partial/failed run, so a re-run recognises them).
   const newOwned = nextOwnedPaths(ownedPaths, finalPlan, report);
-  const stateReport = await executePlan([stateAction(answers, newOwned)], cwd);
+  const newInstalled = nextInstalledSkills(priorInstalled, finalPlan, report);
+  const stateReport = await executePlan(
+    [stateAction(answers, newOwned, newInstalled)],
+    cwd,
+  );
   if (stateReport.failed) {
     // Ownership loss is safe-direction (a re-run may just re-prompt for
     // already-answered settings), so warn instead of failing the run.
@@ -683,6 +749,20 @@ export async function main(
     );
   }
 
+  // exec-install / removal steps are continue-on-failure: a failed `npx skills
+  // add` lands in report.failures, not report.failed. Mirror executeAdjust —
+  // report the list and exit nonzero — so a failed install on the PRIMARY path
+  // is never silently swallowed (spec §4).
+  if (report.failures.length > 0) {
+    console.error(`\n${report.failures.length} step(s) failed:`);
+    for (const f of report.failures) {
+      console.error(`  ${actionDest(f.action)}: ${f.error}`);
+    }
+    console.error(
+      `Applied ${report.applied.length}; the listed items were not completed. Fix the cause, then re-run.`,
+    );
+    return 1;
+  }
   if (report.failed) {
     console.error(`\nStopped: ${report.failed.error}`);
     console.error(

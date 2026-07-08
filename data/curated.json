@@ -1,0 +1,68 @@
+[
+  {
+    "name": "frontend-design",
+    "description": "Create distinctive, production-grade frontend interfaces.",
+    "source": { "repo": "anthropics/skills", "subdir": "skills/frontend-design" },
+    "projectTypes": ["web", "mobile-app", "desktop"]
+  },
+  {
+    "name": "web-design-guidelines",
+    "description": "Review UI code for Web Interface Guidelines compliance.",
+    "source": { "repo": "vercel-labs/agent-skills", "subdir": "skills/web-design-guidelines" },
+    "projectTypes": ["web", "desktop"]
+  },
+  {
+    "name": "vercel-react-best-practices",
+    "description": "React and Next.js performance optimization guidelines from Vercel Engineering.",
+    "source": { "repo": "vercel-labs/agent-skills", "subdir": "skills/react-best-practices" },
+    "projectTypes": ["web"]
+  },
+  {
+    "name": "vercel-composition-patterns",
+    "description": "React composition patterns that scale (compound components, render props).",
+    "source": { "repo": "vercel-labs/agent-skills", "subdir": "skills/composition-patterns" },
+    "projectTypes": ["web", "desktop"]
+  },
+  {
+    "name": "vercel-react-view-transitions",
+    "description": "Smooth animations with React's View Transition API.",
+    "source": { "repo": "vercel-labs/agent-skills", "subdir": "skills/react-view-transitions" },
+    "projectTypes": ["web"]
+  },
+  {
+    "name": "webapp-testing",
+    "description": "Test web applications end-to-end.",
+    "source": { "repo": "anthropics/skills", "subdir": "skills/webapp-testing" },
+    "projectTypes": ["web"]
+  },
+  {
+    "name": "vercel-react-native-skills",
+    "description": "React Native and Expo best practices for performant mobile apps.",
+    "source": { "repo": "vercel-labs/agent-skills", "subdir": "skills/react-native-skills" },
+    "projectTypes": ["mobile-app"]
+  },
+  {
+    "name": "mcp-builder",
+    "description": "Build MCP servers exposing tools and resources to agents.",
+    "source": { "repo": "anthropics/skills", "subdir": "skills/mcp-builder" },
+    "projectTypes": ["backend"]
+  },
+  {
+    "name": "claude-api",
+    "description": "Reference for the Claude API and Anthropic SDK.",
+    "source": { "repo": "anthropics/skills", "subdir": "skills/claude-api" },
+    "projectTypes": ["backend"]
+  },
+  {
+    "name": "vercel-optimize",
+    "description": "Vercel cost and performance optimization for deployed apps.",
+    "source": { "repo": "vercel-labs/agent-skills", "subdir": "skills/vercel-optimize" },
+    "projectTypes": ["backend"]
+  },
+  {
+    "name": "deploy-to-vercel",
+    "description": "Deploy applications and websites to Vercel.",
+    "source": { "repo": "vercel-labs/agent-skills", "subdir": "skills/deploy-to-vercel" },
+    "projectTypes": ["backend"]
+  }
+]

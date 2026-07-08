@@ -20,11 +20,39 @@ export interface SkillRef {
   subdir?: string; // git
   provider?: string; // marketplace
   id?: string; // marketplace
+  name?: string; // explicit CLI skill name (preferred over derived basename)
 }
 
 export interface SkillsPackage {
   description: string;
   skills: SkillRef[];
+}
+
+export interface CuratedSource {
+  repo: string;
+  subdir: string;
+}
+
+export interface CuratedEntry {
+  name: string;
+  description: string;
+  source: CuratedSource;
+  projectTypes: ProjectType[];
+  stars?: number;
+  tags?: string[];
+}
+
+export interface SearchResult {
+  id: string;
+  name: string;
+  description: string;
+  repo: string;
+  stars?: number;
+}
+
+export interface InstalledSkill {
+  name: string;
+  source: string; // the exact argument passed to `npx skills add`
 }
 
 export interface Answers {
@@ -49,7 +77,7 @@ export interface ProjectContext {
   hasClaudeMd: boolean;
   hasClaudeDir: boolean;
   hasAgentSetup: boolean;
-  cli: { git: boolean; claude: boolean; codex: boolean; gh: boolean };
+  cli: { git: boolean; claude: boolean; codex: boolean; gh: boolean; npx: boolean };
 }
 
 export type WriteAction =
@@ -63,6 +91,10 @@ export type WriteAction =
   | { type: "merge-json"; path: string; patch: unknown }
   | { type: "symlink"; path: string; target: string }
   | { type: "copy-dir"; from: string; to: string }
+  // shells out to `npx skills add <sourceArg> --skill <name> -y`; the resulting
+  // skill lands at `dest` (verified: `.agents/skills/<name>`). Idempotent: an
+  // existing `dest` short-circuits to "skipped".
+  | { type: "exec-install"; name: string; sourceArg: string; dest: string }
   // expected = the module's CURRENT section body; compared by the conflict
   // layer (mismatch -> ask), ignored by the executor.
   | { type: "remove-marker"; path: string; marker: string; expected: string }
@@ -116,4 +148,13 @@ export interface AgentSetupState {
   // project-relative paths airdy has actually written (union across runs).
   // Used as per-path provenance so a later run only overwrites its own files.
   ownedPaths: string[];
+  // skills installed via `npx skills add`, so adjust mode can deselect+remove
+  // and a repair run can reinstall a missing dir. Old files default to [].
+  installedSkills: InstalledSkill[];
 }
+
+export type ExecFn = (
+  cmd: string,
+  args: string[],
+  opts: { cwd: string },
+) => Promise<{ code: number; stdout: string; stderr: string }>;
